@@ -5,9 +5,14 @@ CUDA, install() redirects device moves (.cuda(), .to('cuda')) to MPS and answers
 the torch.cuda memory queries used for batch plans and Resource Safety from
 torch.mps. Nothing changes where CUDA exists. There is no CPU fallback here.
 
-Limits: tensors created directly with device='cuda' are not redirected, MPS has
-no peak-memory counters (current figures are reported instead), and MPS raises a
-plain RuntimeError when memory runs out, so CUDA OOM recovery paths do not run.
+Default-device blocks (`with torch.device('cuda'):`) and checkpoint locations
+(torch.load / torch.jit.load map_location, and checkpoints saved from CUDA) are
+redirected as well.
+
+Limits: tensors created directly with device='cuda' outside such a block are not
+redirected, MPS has no peak-memory counters (current figures are reported
+instead), and MPS raises a plain RuntimeError when memory runs out, so CUDA OOM
+recovery paths do not run.
 """
 import sys
 
@@ -44,6 +49,69 @@ def install():
             return _to(self, *map(fix, args), **{key: fix(value) for key, value in kwargs.items()})
         cls.to = to
         cls.cuda = lambda self, *args, **kwargs: self.to(mps)
+
+    # `with torch.device('cuda'):` (fast GPU model initialization) enters this
+    # TorchFunctionMode, which C++ instantiates by name. It is only on the stack
+    # inside the block, so other code pays no per-operation cost.
+    from torch.utils import _device
+    context_init = _device.DeviceContext.__init__
+
+    def device_context_init(self, device):
+        context_init(self, mps if isinstance(device, int) and not isinstance(device, bool) else fix(device))
+    _device.DeviceContext.__init__ = device_context_init
+
+    # Checkpoint locations. Explicit CUDA targets go to MPS. A checkpoint saved
+    # from CUDA without a map_location is retried with its CUDA storages on MPS,
+    # only after the unchanged call has failed.
+    def restore_on_mps(storage, location):
+        return torch.serialization.default_restore_location(storage, 'mps' if location.startswith('cuda') else location)
+
+    def fix_location(value):
+        if isinstance(value, dict):
+            return {key: fix(item) for key, item in value.items()}
+        if callable(value):
+            # A callable returning None asks for the default location, which for
+            # CUDA storages would be CUDA (Lightning's default map_location does this).
+            def mapped(storage, location):
+                result = value(storage, location)
+                return restore_on_mps(storage, location) if result is None else result
+            return mapped
+        return fix(value)
+
+    def cuda_deserialization(error):
+        return isinstance(error, RuntimeError) and 'cuda' in str(error).lower()
+
+    def seek_start(source):
+        if hasattr(source, 'seek'):
+            source.seek(0)
+
+    load = torch.load
+
+    def load_on_mps(f, map_location=None, *args, **kwargs):
+        if map_location is not None:
+            return load(f, fix_location(map_location), *args, **kwargs)
+        try:
+            return load(f, None, *args, **kwargs)
+        except RuntimeError as error:
+            if not cuda_deserialization(error):
+                raise
+            seek_start(f)
+            return load(f, restore_on_mps, *args, **kwargs)
+    torch.load = load_on_mps
+
+    jit_load = torch.jit.load
+
+    def jit_load_on_mps(f, map_location=None, *args, **kwargs):
+        if map_location is not None:
+            return jit_load(f, fix_location(map_location), *args, **kwargs)
+        try:
+            return jit_load(f, None, *args, **kwargs)
+        except RuntimeError as error:
+            if not cuda_deserialization(error):
+                raise
+            seek_start(f)
+            return jit_load(f, mps, *args, **kwargs)
+    torch.jit.load = jit_load_on_mps
 
     # MPS convolution rejects some strided views (the models crop with x[:, :, :, 32:-32]).
     conv_forward = torch.nn.Conv2d._conv_forward

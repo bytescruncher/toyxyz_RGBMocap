@@ -90,6 +90,16 @@ remains usable; rerun `install.cmd` to retry the unavailable support. See
 profiles. See [Linux setup and compatibility](docs/LINUX.md) for WSL 2,
 system dependencies, and optional feature support.
 
+**macOS (experimental, Apple Silicon):** inference runs on the GPU through
+PyTorch MPS. `mocap/mps_compat.py` maps the models' CUDA device moves,
+`torch.device('cuda')` blocks and CUDA checkpoint locations to MPS; it does
+nothing where CUDA exists. MPS has no 64-bit floats, so the few float64 steps
+(ExMR's Sapiens2 heatmap decoder, SAM 3D Body's MHR body model and rotation
+smoothing) run on the CPU. GVHMR and the full ExMR pipeline (keypoints,
+features, reconstruction) complete on MPS; results were not compared
+numerically with CUDA. See the [macOS guide](docs/MACOS.md) for status and
+limitations.
+
 ### Optional model runtimes
 
 `install.cmd` prepares ExMR, FlowHMR, GVHMR and the small shared-runtime support

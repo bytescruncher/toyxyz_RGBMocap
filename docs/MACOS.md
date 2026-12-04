@@ -26,7 +26,7 @@ results were not compared numerically with a CUDA run.
 | RIFE frame interpolation before reconstruction | Works | 6 s for a 4-second range |
 | Contact correction (native module) | Runs | 1 s |
 | ExMR keypoint preprocessing | Works | 54 s |
-| ExMR features and reconstruction | Not tested | |
+| ExMR features and reconstruction | Works | 32 s features, 3 s reconstruction for a 90-frame, 1112x834 clip |
 | FlowHMR | Not tested | |
 | FBX and BVH export | Works | Under 1 s |
 | Compatibility FBX and Blender project export, one or several people | Works with Blender 5.1.2 | 1 to 3 s |
@@ -94,8 +94,11 @@ own account, as on other platforms.
 - **GPU.** `mocap/mps_compat.py` is installed when a worker starts. If CUDA is
   available it does nothing. Otherwise, on a Mac with MPS, it redirects
   `.cuda()` and `.to('cuda')` to MPS and answers the `torch.cuda` memory
-  queries used for batch plans and Resource Safety from `torch.mps`. Windows
-  and Linux behavior is unchanged.
+  queries used for batch plans and Resource Safety from `torch.mps`. It also
+  maps `with torch.device('cuda'):` model-initialization blocks and CUDA
+  checkpoint locations (`torch.load` / `torch.jit.load` targets, Lightning's
+  default map location and checkpoints saved from CUDA) to MPS. Windows and
+  Linux behavior is unchanged.
 - **Viewport.** macOS provides OpenGL 4.1 without compute shaders. Below
   OpenGL 4.3 the mesh and bone renderers evaluate the same skinning and
   normals with NumPy. With 4.3 the compute-shader path is used as before.
@@ -117,8 +120,14 @@ own account, as on other platforms.
 - Motion correction output was not compared with the x86 build. A few
   approximate reciprocal and square-root instructions round differently on
   arm64.
-- MPS has no 64-bit floats. ExMR's Sapiens2 heatmap decoder therefore runs on
-  the CPU. Other models may need the same treatment where they are untested.
+- MPS has no 64-bit floats. ExMR's Sapiens2 heatmap decoder, SAM 3D Body's
+  MHR body model (a float64 TorchScript skeleton) and ExMR's rotation
+  smoothing projection therefore run on the CPU, with results returned to MPS.
+  Other models may need the same treatment where they are untested.
+- ExMR body and hand features need about 6.5 GiB of GPU memory. With Resource
+  Safety on, the MPS budget follows available system RAM; close heavy
+  applications (for example a local LLM server holding a model) if a stage
+  stops with an out-of-memory message.
 - The Dock shows the interpreter's name, because the app is not packaged as
   an application bundle. The menu bar shows "RGB MoCap".
 - Some texts still refer to Windows setup commands, for example the SAM 3.1

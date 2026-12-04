@@ -227,9 +227,23 @@ class MHRHead(nn.Module):
             # Zero out non-hand parameters
             model_params[:, self.nonhand_param_idxs] = 0
 
-        curr_skinned_verts, curr_skel_state = self.mhr(
-            shape_params, model_params, expr_params
-        )
+        if model_params.device.type == "mps":
+            # RGB MoCap: MHR's TorchScript skeleton computes in float64, which
+            # MPS lacks. Evaluate only this model on the CPU and return its
+            # results to MPS; CUDA and CPU runs use the unchanged call below.
+            device = model_params.device
+            self.mhr.cpu()
+            curr_skinned_verts, curr_skel_state = self.mhr(
+                shape_params.cpu(),
+                model_params.cpu(),
+                None if expr_params is None else expr_params.cpu(),
+            )
+            curr_skinned_verts = curr_skinned_verts.to(device)
+            curr_skel_state = curr_skel_state.to(device)
+        else:
+            curr_skinned_verts, curr_skel_state = self.mhr(
+                shape_params, model_params, expr_params
+            )
         curr_joint_coords, curr_joint_quats, _ = torch.split(
             curr_skel_state, [3, 4, 1], dim=2
         )
